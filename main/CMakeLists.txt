@@ -8,9 +8,11 @@ idf_component_register(
         "display.cpp"
         "globals.cpp"
         "hardware.cpp"
+        "hid.cpp"
         "radar.cpp"
         "scanner.cpp"
         "sdcard.cpp"
+        "script.cpp"
         "player.cpp"
         "sleep.cpp"
         "storage.cpp"
@@ -25,6 +27,7 @@ idf_component_register(
         json
         fatfs
         sdmmc
+        spiffs
         nvs_flash
         esp_http_server
         esp_wifi

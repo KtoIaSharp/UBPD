@@ -3,9 +3,10 @@
 // ==================== ДАННЫЕ ЭКРАНОВ ====================
 const char *const MENU_ITEMS[] = {
   "RADAR", "SCANNERS", "DEVICE TYPE", "WATCH", "TIMED SCAN", "SLEEP WATCH",
-  "BLE FUN", "IDENTITY", "REMOTE", "WEB UI", "MANAGER", "DIAGNOSTICS"
+  "BLE FUN", "IDENTITY", "REMOTE", "WEB UI", "MANAGER", "DIAGNOSTICS",
+  "BLE HID", "SCRIPTS"
 };
-const uint8_t MENU_COUNT = 12;
+const uint8_t MENU_COUNT = 14;
 
 const char *const TYPE_NAMES[] = {
   "Unknown", "Audio", "HID", "Beacon", "Phone", "Computer",
@@ -31,6 +32,9 @@ static const char EDITOR_CHARS[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.";
 static const uint8_t EDITOR_CHARS_COUNT = sizeof(EDITOR_CHARS) - 1;
 
 static const char *const TIMED_FIELDS[] = {"ИНТЕРВАЛ", "ДЛИТЕЛЬН.", "ЗАПУСКОВ", "СТАРТ"};
+
+// v0.6: экраны HID и сценариев (определены в конце файла).
+static void hidMouseDemoTick();
 
 // доступ к данным экранов из других вкладок (web.ino)
 const char *typeNameAt(uint8_t t) { return TYPE_NAMES[t < TYPE_NAME_COUNT ? t : 0]; }
@@ -90,6 +94,9 @@ void uiInit() {
   app.trackTop = 0;
   app.ctrlCursor = 0;
   app.ctrlTop = 0;
+  app.hidCursor = 0;
+  app.scriptCursor = 0;
+  app.scriptTop = 0;
 }
 
 const char *identityAdvName() {
@@ -127,6 +134,18 @@ static bool screenWantsScan(Screen s) {
 void syncRadios() {
   bleScanStop();
   wifiScanStop();
+
+  // BLE HID: радио нужно только для рекламы/связи с хостом, никаких сканов.
+  // Сканер и HID одновременно не живут - Bluedroid один, а реклама и скан
+  // делят один канал; лишние переключения только роняют связь с хостом.
+  if (app.screen == SCR_HID || app.screen == SCR_SCRIPT) {
+    classicScanStop();
+    if (webRunning && !bgAllows(BG_WEBAP)) webStop();
+    wifiRadioOff();
+    hidStartAdv();
+    return;
+  }
+  hidStopAdv();
 
   if (app.screen != SCR_WEB && webRunning && !bgAllows(BG_WEBAP)) webStop();
   if (app.screen != SCR_WEB && !(app.screen == SCR_RADAR && app.radarSource == RS_WIFI)) wifiRadioOff();
@@ -253,6 +272,13 @@ void enterScreen(Screen s) {
     case SCR_TIMED:
       app.timedCursor = 0;
       break;
+    case SCR_HID:
+      app.hidCursor = 0;
+      break;
+    case SCR_SCRIPT:
+      app.scriptCursor = 0;
+      app.scriptTop = 0;
+      break;
     default:
       break;
   }
@@ -353,6 +379,12 @@ void screenTick() {
   if (app.timedRunning && (app.screen == SCR_TIMED || bgAllows(BG_TIMED))) timedTick();
   if (webRunning) webTick();
   if (app.funRunning && app.screen != SCR_BLEFUN && bgAllows(BG_BLEFUN)) bleFunTick();
+
+  // v0.6: HID-отправка (отложенное отпускание клавиш, повтор рекламы) и
+  // сценарии. Сценарий продолжает работать и когда мы ушли с его экрана.
+  hidTick();
+  scriptTick();
+  hidMouseDemoTick();
 }
 
 void clampList() {
@@ -392,6 +424,8 @@ void handleEvent(uint8_t ev) {
     case SCR_BGSET: handleBgSet(ev); break;
     case SCR_WEB: handleWeb(ev); break;
     case SCR_REMOTE: handleRemote(ev); break;
+    case SCR_HID: handleHid(ev); break;
+    case SCR_SCRIPT: handleScript(ev); break;
     case SCR_DIAG:
       if (ev == EV_BACK || ev == EV_BACK_LONG) enterScreen(SCR_MENU);
       else if (ev == EV_OK || ev == EV_OK_LONG) app.diagPage = (uint8_t)((app.diagPage + 1) % 2);
@@ -430,6 +464,8 @@ void openMenuItem() {
     case 9: s = SCR_WEB; break;
     case 10: s = SCR_MANAGER; break;
     case 11: s = SCR_DIAG; break;
+    case 12: s = SCR_HID; break;
+    case 13: s = SCR_SCRIPT; break;
     default: break;
   }
   enterScreen(s);
@@ -2016,6 +2052,171 @@ void drawCurrentScreen() {
     case SCR_BGSET: drawBgSetScreen(); break;
     case SCR_WEB: drawWebScreen(); break;
     case SCR_DIAG: drawDiagScreen(); break;
+    case SCR_HID: drawHidScreen(); break;
+    case SCR_SCRIPT: drawScriptScreen(); break;
     default: break;
   }
+}
+
+// ==================== v0.6: BLE HID ====================
+// Экран: состояние связи плюс короткие действия для проверки на хосте.
+#define HID_ACT_COUNT 3
+static const char *const HID_ACTS[HID_ACT_COUNT] = {
+  "ПЕЧАТЬ: ТЕСТ",
+  "МЫШЬ: КРУГ",
+  "СЦЕНАРИИ"
+};
+
+// Демо мыши: неблокирующий автомат, круг из 12 шагов по 90 мс.
+static bool sMouseDemoOn = false;
+static uint8_t sMouseDemoStep = 0;
+static uint32_t sMouseDemoAt = 0;
+
+static void hidMouseDemoTick() {
+  if (!sMouseDemoOn) return;
+  uint32_t now = millis();
+  if ((int32_t)(now - sMouseDemoAt) < 0) return;
+  static const int8_t dx[4] = {40, 0, -40, 0};
+  static const int8_t dy[4] = {0, 20, 0, -20};
+  hidMouse(dx[sMouseDemoStep & 3], dy[sMouseDemoStep & 3], 0);
+  sMouseDemoStep++;
+  sMouseDemoAt = now + 90;
+  if (sMouseDemoStep >= 12) {
+    sMouseDemoOn = false;
+    sMouseDemoStep = 0;
+  }
+}
+
+void handleHid(uint8_t ev) {
+  if (ev == EV_UP) {
+    if (app.hidCursor > 0) app.hidCursor--;
+  } else if (ev == EV_DOWN) {
+    if (app.hidCursor + 1 < HID_ACT_COUNT) app.hidCursor++;
+  } else if (ev == EV_OK || ev == EV_OK_LONG) {
+    switch (app.hidCursor) {
+      case 0:
+        if (!hidConnected()) { toast("СНАЧАЛА СОПРЯЖЕНИЕ", 1800); break; }
+        hidTypeAsync("Hello from UBPD!\n");
+        toast("ПЕЧАТАЮ В ХОСТЕ", 1400);
+        break;
+      case 1:
+        if (!hidConnected()) { toast("СНАЧАЛА СОПРЯЖЕНИЕ", 1800); break; }
+        sMouseDemoOn = true;
+        sMouseDemoStep = 0;
+        sMouseDemoAt = millis();
+        toast("РИСУЮ КРУГ МЫШЬЮ", 1400);
+        break;
+      case 2:
+        enterScreen(SCR_SCRIPT);
+        break;
+      default:
+        break;
+    }
+  } else if (ev == EV_BACK || ev == EV_BACK_LONG) {
+    sMouseDemoOn = false;
+    enterScreen(SCR_MENU);
+  }
+}
+
+void drawHidScreen() {
+  u8g2.clearBuffer();
+  bool on = hidConnected();
+  const char *right = on ? (hidEncrypted() ? "ON" : "PAIR")
+                         : (hidAdvertising() ? "ADV" : "OFF");
+  drawHeader("BLE HID", right);
+  u8g2.setFont(FONT_BODY);
+
+  char line[28];
+  if (on) {
+    snprintf(line, sizeof(line), "хост %.14s", hidPeer());
+  } else if (hidAdvertising()) {
+    snprintf(line, sizeof(line), "ищу хост: UBPD HID");
+  } else {
+    snprintf(line, sizeof(line), "реклама выключена");
+  }
+  txt(2, rowBaseline(0), line);
+
+  uint8_t rows = listRows();
+  for (uint8_t r = 0; r < HID_ACT_COUNT && r + 1 < rows; r++) {
+    drawRow(r + 1, HID_ACTS[r], "", r == app.hidCursor);
+  }
+  drawFooter("OK-пуск  BACK-выход");
+  u8g2.sendBuffer();
+}
+
+// ==================== v0.6: сценарии ====================
+static void scriptStripExt(char *s) {
+  size_t n = strlen(s);
+  if (n > 4 && strcmp(s + n - 4, ".txt") == 0) s[n - 4] = 0;
+}
+
+void handleScript(uint8_t ev) {
+  if (scriptRunning()) {
+    if (ev == EV_OK || ev == EV_OK_LONG || ev == EV_BACK || ev == EV_BACK_LONG) {
+      scriptStop();
+      toast("СЦЕНАРИЙ ОСТАНОВЛЕН", 1400);
+    }
+    return;
+  }
+
+  int16_t n = scriptCount();
+  if (ev == EV_UP) {
+    if (app.scriptCursor > 0) app.scriptCursor--;
+  } else if (ev == EV_DOWN) {
+    if (app.scriptCursor + 1 < n) app.scriptCursor++;
+  } else if (ev == EV_OK || ev == EV_OK_LONG) {
+    if (n <= 0) { toast("НЕТ СЦЕНАРИЕВ", 1500); return; }
+    char name[40];
+    if (scriptAt(app.scriptCursor, name, sizeof(name))) {
+      if (!scriptStartByName(name)) toast(scriptStatus(), 1800);
+    }
+  } else if (ev == EV_BACK || ev == EV_BACK_LONG) {
+    enterScreen(SCR_MENU);
+  }
+
+  // держим курсор в видимой части списка
+  uint8_t rows = listRows();
+  if (app.scriptCursor < app.scriptTop) app.scriptTop = app.scriptCursor;
+  if (app.scriptCursor >= app.scriptTop + rows) app.scriptTop = app.scriptCursor - rows + 1;
+}
+
+void drawScriptScreen() {
+  u8g2.clearBuffer();
+
+  if (scriptRunning()) {
+    drawHeader("СЦЕНАРИЙ", "ИДЁТ");
+    u8g2.setFont(FONT_BODY);
+    char line[28];
+    snprintf(line, sizeof(line), "%.20s", scriptNameCur());
+    txt(2, rowBaseline(0), line);
+    snprintf(line, sizeof(line), "строка %u", (unsigned)scriptLine());
+    txt(2, rowBaseline(1), line);
+    snprintf(line, sizeof(line), "%.25s", scriptStatus());
+    txt(2, rowBaseline(2), line);
+    drawFooter("BACK-стоп");
+    u8g2.sendBuffer();
+    return;
+  }
+
+  int16_t n = scriptCount();
+  drawHeader("СЦЕНАРИИ", scriptFsOk() ? "" : "NO FS");
+
+  uint8_t rows = listRows();
+  if (n <= 0) {
+    u8g2.setFont(FONT_BODY);
+    txt(2, rowBaseline(0), "нет файлов в /scripts");
+    txt(2, rowBaseline(1), "SPIFFS пуст или");
+    txt(2, rowBaseline(2), "не смонтировался");
+  } else {
+    char name[40];
+    for (uint8_t r = 0; r < rows; r++) {
+      int16_t idx = app.scriptTop + r;
+      if (idx >= n) break;
+      if (!scriptAt(idx, name, sizeof(name))) continue;
+      scriptStripExt(name);
+      drawRow(r, name, "", idx == app.scriptCursor);
+    }
+  }
+  drawFooter("OK-пуск  BACK-меню");
+  u8g2.sendBuffer();
 }

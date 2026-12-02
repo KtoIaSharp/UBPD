@@ -31,7 +31,7 @@
 // esp_bt_dev_set_device_name() живёт здесь: им задаём своё имя в классике (btclassic.cpp).
 #include <esp_bt_device.h>
 
-#define UBPD_VERSION "0.5.4"
+#define UBPD_VERSION "0.6.0"
 
 // ---------- OLED 128x64, 4-пиновый модуль (VCC GND SCL SDA) ----------
 #define OLED_SDA 21
@@ -197,7 +197,7 @@ enum Screen : uint8_t {
   SCR_MENU = 0, SCR_RADAR, SCR_SCANNERS, SCR_SCANNER, SCR_BLESCAN, SCR_DEVICE,
   SCR_REMOTE, SCR_WATCH, SCR_IDENTITY, SCR_BLEFUN, SCR_TIMED, SCR_TYPE,
   SCR_SLEEP, SCR_SETTINGS, SCR_MANAGER, SCR_BGSET, SCR_WEB, SCR_DIAG,
-  SCR_CLASSIC, SCR_CLASSICDEV, SCR_POPUP
+  SCR_CLASSIC, SCR_CLASSICDEV, SCR_POPUP, SCR_HID, SCR_SCRIPT
 };
 
 enum BtnId : uint8_t { B_UP = 0, B_DOWN, B_OK, B_BACK, B_COUNT };
@@ -339,6 +339,10 @@ struct AppState {
   uint8_t popupChoice;      // выбранный пункт в окне
   uint8_t popupPeer[6];     // MAC входящего устройства
   Screen popupBack;         // куда вернуться при отказе
+  // --- v0.6: BLE HID + скриптовый API ---
+  uint8_t hidCursor;        // пункт в списке действий экрана BLE HID
+  uint8_t scriptCursor;     // выбранный сценарий
+  uint8_t scriptTop;        // верхняя видимая строка списка сценариев
 };
 
 struct RssiSample {

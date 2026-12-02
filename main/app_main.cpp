@@ -11,6 +11,7 @@ void setup() {
   buzzerBootPulse(BOOT_VIBRO_MS);   // вибро при включении (3 с) - не ждёт остальной загрузки
   displayInit();
   sdInit();
+  scriptInit();     // SPIFFS-раздел со сценариями (SD может быть больна)
   uiInit();
   storageLoad();
   buzzerApplyIdle();
